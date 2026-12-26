@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="fa">
+<head>
+  <base href="./">
+  <meta charset="UTF-8">
+  <meta name="description" content="اسپرتیمان، بازار کار و خدمات استخرهای ایران">
+  <meta name="robots" content="noindex">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="اسپرتیمان">
+  <meta name="theme-color" content="#0B2433">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <title>اسپرتیمان</title>
+  <link rel="manifest" href="manifest.json">
+  <style>
+    body { margin: 0; background: #0B2433; }
+    #opening { position: fixed; inset: 0; display: grid; place-items: center; }
+    #opening img { width: 96px; height: 96px; border-radius: 22px; }
+  </style>
+</head>
+<body>
+  <div id="opening"><img src="icons/icon-192.png" alt="اسپرتیمان"></div>
+  <script>
+    addEventListener('flutter-first-frame', () => document.getElementById('opening').remove());
+
+    // iOS leaves a field focused when its keyboard is closed, and Flutter then
+    // doesn't open it again (flutter/flutter#197795). Without focus, the next tap does.
+    let isKeyboardOpen = false;
+    visualViewport?.addEventListener('resize', () => {
+      const wasOpen = isKeyboardOpen;
+      isKeyboardOpen = visualViewport.height < innerHeight * 0.8;
+      if (wasOpen && !isKeyboardOpen && document.activeElement?.matches('input, textarea')) {
+        document.activeElement.blur();
+      }
+    });
+  </script>
+  <script src="flutter_bootstrap.js" async></script>
+  <script src="jsQR.js"></script><script src="trial.js"></script>
+</body>
+</html>

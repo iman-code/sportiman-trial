@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="fa">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<link rel="stylesheet" href="NeshanMapboxGl.css">
+<style>
+html, body, #map { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+.dot { width: 14px; height: 14px; border-radius: 50%; border: 3px solid; box-shadow: 0 1px 4px rgba(0, 0, 0, .4); }
+.name { position: absolute; bottom: 24px; left: 50%; transform: translateX(-50%); max-width: 140px;
+  padding: 2px 8px; border-radius: 8px; font: 12px sans-serif; direction: rtl;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pin { display: flex; flex-direction: column; align-items: center; min-width: 48px; min-height: 48px; justify-content: flex-end; }
+.pin.chosen { z-index: 2; }
+.body { max-width: 180px; padding: 5px 10px; border: 2px solid; border-radius: 16px;
+  font: bold 12px sans-serif; direction: rtl; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .4); }
+.body.empty { width: 18px; height: 18px; padding: 0; border-width: 5px; border-radius: 50%; }
+.tip { width: 0; height: 0; margin-top: -1px; border: 7px solid transparent; border-top-width: 8px; border-bottom: 0; }
+.group { box-sizing: border-box; width: 44px; height: 44px; border: 3px solid; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; font: bold 15px sans-serif;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .4); }
+.below .name { bottom: auto; top: 24px; }
+</style>
+<script src="NeshanMapboxGl.js"></script>
+</head>
+<body>
+<div id="map"></div>
+<script>
+// The app calls start() and moveTo(), showRoute(), or showPins() and
+// changePins(), and listens on the channel ArtaMap:
+//   {type: 'ready'}                       the map can be seen
+//   {type: 'moved', lat, lng}             the middle after a move
+//   {type: 'chosen', id}                  a pin was tapped; null for none
+//   {type: 'failed', message}             it can't be shown
+let map;
+
+function tell(message) {
+  const said = JSON.stringify(message);
+  if (window.ArtaMap) ArtaMap.postMessage(said);
+  else parent.postMessage(said, location.origin); // In a frame of the web app.
+}
+
+function openMap(options, view) {
+  try {
+    map = new nmp_mapboxgl.Map(Object.assign({
+      container: 'map',
+      mapKey: options.key,
+      mapType: options.dark ? 'neshanVectorNight' : 'neshanVector',
+      minZoom: 4,
+      maxZoom: 19,
+      pitch: 0,
+      dragRotate: false,
+      poi: true,
+      traffic: false,
+      mapTypeControllerOptions: { show: false },
+    }, view));
+  } catch (error) {
+    tell({ type: 'failed', message: String(error) });
+    return false;
+  }
+  let ready = false;
+  map.on('load', () => { ready = true; tell({ type: 'ready' }); });
+  // A wrong key or no connection. One missing tile later on is no problem.
+  map.on('error', (event) => {
+    if (!ready) tell({ type: 'failed', message: String(event.error && event.error.message) });
+  });
+  return true;
+}
+
+function start(options) {
+  if (!openMap(options, { center: [options.lng, options.lat], zoom: options.zoom })) return;
+  map.touchZoomRotate.disableRotation();
+  map.on('moveend', () => {
+    const middle = map.getCenter();
+    tell({ type: 'moved', lat: middle.lat, lng: middle.lng });
+  });
+}
+
+// A still map of a venue, and of the person's start when there is one.
+function showRoute(options) {
+  const { venue, start } = options;
+  const isStill = { interactive: false };
+  if (start) {
+    isStill.bounds = [
+      [Math.min(venue.lng, start.lng), Math.min(venue.lat, start.lat)],
+      [Math.max(venue.lng, start.lng), Math.max(venue.lat, start.lat)],
+    ];
+    isStill.fitBoundsOptions = { padding: { top: 50, bottom: 50, left: 70, right: 70 }, maxZoom: 15 };
+  } else {
+    isStill.center = [venue.lng, venue.lat];
+    isStill.zoom = 13;
+  }
+  if (!openMap(options, isStill)) return;
+  // Names away from the line between them.
+  mark(venue, options, start && venue.lat < start.lat);
+  if (!start) return;
+  mark(start, options, start.lat <= venue.lat);
+  map.on('load', () => {
+    map.addSource('way', { type: 'geojson', data: {
+      type: 'Feature', properties: {},
+      geometry: { type: 'LineString', coordinates: [[start.lng, start.lat], [venue.lng, venue.lat]] },
+    } });
+    map.addLayer({ id: 'way', type: 'line', source: 'way',
+      paint: { 'line-color': options.text, 'line-width': 2, 'line-dasharray': [2, 2] } });
+  });
+}
+
+function mark(place, options, isBelow) {
+  const element = document.createElement('div');
+  if (isBelow) element.className = 'below';
+  const dot = document.createElement('div');
+  dot.className = 'dot';
+  dot.style.background = place.color;
+  dot.style.borderColor = options.card;
+  const name = document.createElement('div');
+  name.className = 'name';
+  name.textContent = place.name;
+  name.style.background = options.card;
+  name.style.color = options.text;
+  element.append(dot, name);
+  return new nmp_mapboxgl.Marker({ element }).setLngLat([place.lng, place.lat]).addTo(map);
+}
+
+function moveTo(place) {
+  if (map) map.jumpTo({ center: [place.lng, place.lat], zoom: place.zoom });
+}
+
+// A map of many places: {pins: [{id, lat, lng, label, name}], chosen, start,
+// middle, colors}. Pins that would cover each other are joined into one with
+// their count.
+let shown;
+let markers = [];
+const near = 52;
+const joinedUntil = 16;
+
+function showPins(options) {
+  shown = options;
+  if (!openMap(options, view(options))) return;
+  map.touchZoomRotate.disableRotation();
+  map.on('moveend', drawPins);
+  map.on('click', () => { if (shown.chosen) choose(null); });
+  drawPins();
+}
+
+// New pins or a new start move the map, another chosen pin doesn't.
+function changePins(options) {
+  if (!map) return;
+  const before = shown;
+  shown = Object.assign({}, before, options);
+  const place = (pin) => [pin.id, pin.lat, pin.lng];
+  const where = (all) => JSON.stringify([all.pins.map(place), all.start]);
+  if (where(before) !== where(shown)) {
+    const next = view(shown);
+    if (next.bounds) map.fitBounds(next.bounds, next.fitBoundsOptions);
+    else map.jumpTo(next);
+  }
+  drawPins();
+}
+
+function choose(id) {
+  shown.chosen = id;
+  drawPins();
+  tell({ type: 'chosen', id });
+}
+
+function view({ pins, start, middle }) {
+  // The start alone counts when it is near: a home in another city would
+  // make the map too small.
+  const all = start && start.fits ? pins.concat(start) : pins;
+  if (!all.length) return { center: [middle.lng, middle.lat], zoom: 10 };
+  return { bounds: around(all), fitBoundsOptions: { padding: 56, maxZoom: 14 } };
+}
+
+function around(places) {
+  const lngs = places.map((place) => place.lng);
+  const lats = places.map((place) => place.lat);
+  return [[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]];
+}
+
+function drawPins() {
+  markers.forEach((marker) => marker.remove());
+  markers = [];
+  if (shown.start) markers.push(mark(shown.start, shown.colors, false));
+  const groups = [];
+  const joins = map.getZoom() < joinedUntil;
+  for (const pin of shown.pins) {
+    const spot = map.project([pin.lng, pin.lat]);
+    // The chosen pin always stands alone.
+    const group = joins && pin.id !== shown.chosen && groups.find((other) =>
+      Math.hypot(other.spot.x - spot.x, other.spot.y - spot.y) < near);
+    if (group) group.pins.push(pin);
+    else if (pin.id === shown.chosen) markers.push(drawPin(pin, true));
+    else groups.push({ spot, pins: [pin] });
+  }
+  for (const { pins } of groups) {
+    markers.push(pins.length === 1 ? drawPin(pins[0], false) : drawGroup(pins));
+  }
+}
+
+function drawPin(pin, isChosen) {
+  const { pinColor, pinText, card, text } = shown.colors;
+  const element = document.createElement('div');
+  element.className = isChosen ? 'pin chosen' : 'pin';
+  const body = document.createElement('div');
+  body.className = 'body';
+  body.textContent = isChosen ? [pin.name, pin.label].filter(Boolean).join('، ') : pin.label || '';
+  if (!body.textContent) body.classList.add('empty');
+  body.style.background = isChosen ? text : pinColor;
+  body.style.color = isChosen ? card : pinText;
+  body.style.borderColor = card;
+  const tip = document.createElement('div');
+  tip.className = 'tip';
+  tip.style.borderTopColor = isChosen ? text : pinColor;
+  element.append(body, tip);
+  return place(element, pin, 'bottom', () => choose(pin.id));
+}
+
+function drawGroup(pins) {
+  const { pinColor, card } = shown.colors;
+  const element = document.createElement('div');
+  element.className = 'group';
+  element.textContent = pins.length.toLocaleString('fa-IR');
+  element.style.background = card;
+  element.style.color = shown.colors.text;
+  element.style.borderColor = pinColor;
+  const middle = {
+    lat: pins.reduce((sum, pin) => sum + pin.lat, 0) / pins.length,
+    lng: pins.reduce((sum, pin) => sum + pin.lng, 0) / pins.length,
+  };
+  return place(element, middle, 'center', () =>
+    map.fitBounds(around(pins), { padding: 72, maxZoom: joinedUntil }));
+}
+
+function place(element, { lng, lat }, anchor, onTap) {
+  element.addEventListener('click', (event) => { event.stopPropagation(); onTap(); });
+  return new nmp_mapboxgl.Marker({ element, anchor }).setLngLat([lng, lat]).addTo(map);
+}
+</script>
+</body>
+</html>
